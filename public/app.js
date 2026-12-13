@@ -151,6 +151,24 @@ function sectionColor(title) {
 }
 const GOLD = { a: '#b08a2e', i: '#82651b' };
 
+/* 清单分区（Bonus）：内容内联在每个月份文件里（留历史快照），页面上收成折叠块；
+   生成新月时整块随月滚动（逻辑在 parser.js / server.js 的 isListSection） */
+function isListSection(title) {
+  return /^Bonus$/i.test(String(title || '').replace(/\[\[|\]\]/g, '').trim());
+}
+const openFolds = new Set(); // 展开过的折叠块：改状态/新增后重新渲染时保持展开
+const foldKey = title => String(title || '').replace(/\[\[|\]\]/g, '').trim().toLowerCase();
+
+/* 顶部统计（进行中/已完成 chip 及其清单、高优置顶）只数本月要做的任务：Mos 是月度目标、
+   清单分区（Bonus）是长期愿望清单，每月原样带着走、不会在当月做完，算进去只会把数撑大。
+   分区自己的角标和清单标题不受影响 */
+function isGoalSection(title) {
+  return /^Mos$/i.test(String(title || '').replace(/\[\[|\]\]/g, '').trim());
+}
+function pageTasks() {
+  return PAGE.blocks.filter(b => b.kind === 'task' && b.text && !isGoalSection(b.section) && !isListSection(b.section));
+}
+
 let plainBuf = [], plainLines = 0;
 
 function renderPage() {
@@ -160,7 +178,7 @@ function renderPage() {
   $('#pageTitle').innerHTML = isPlan ? monthZh(name) + ' <span class="title-suffix">计划</span>' : escapeHtml(name);
   const isCur = name === `plan-${DATA.today.year}-${String(DATA.today.month).padStart(2, '0')}`;
 
-  const tasks = PAGE.blocks.filter(b => b.kind === 'task' && b.text);
+  const tasks = pageTasks();
   const open = tasks.filter(b => b.status && b.status !== 'DONE' && b.status !== 'CANCELED');
   const done = tasks.filter(b => b.status === 'DONE' || b.status === 'CANCELED');
   $('#pageMeta').innerHTML =
@@ -219,7 +237,8 @@ function renderPage() {
   const flushPlain = () => {
     if (!plainBuf.length) return;
     const wrap = document.createElement('div');
-    if (plainLines > 8) {
+    // 清单分区本身已经是折叠块，里面的普通行直接列出，不再套一层「模板 / 笔记」
+    if (plainLines > 8 && !sectionEl._body) {
       const d = document.createElement('details');
       d.className = 'plain-details';
       d.innerHTML = `<summary>📄 模板 / 笔记（${plainLines} 行）</summary>`;
@@ -232,7 +251,8 @@ function renderPage() {
       wrap.className = 'plain-inline';
       wrap.innerHTML = plainBuf.join('');
     }
-    sectionEl.appendChild(wrap);
+    wrap.dataset.plainLines = String(plainLines);
+    (sectionEl._body || sectionEl).appendChild(wrap);
     plainBuf = []; plainLines = 0;
   };
 
@@ -253,6 +273,18 @@ function renderPage() {
       h.innerHTML = renderText(title) + ' <span class="sec-badge"></span>';
       badge = h.querySelector('.sec-badge');
       sectionEl.appendChild(h);
+    }
+    if (isListSection(title)) {
+      const d = document.createElement('details');
+      d.className = 'plain-details list-fold';
+      d.innerHTML = '<summary></summary><div class="plain-body list-body"></div>';
+      d.open = openFolds.has(foldKey(title));
+      d.addEventListener('toggle', () => {
+        if (d.open) openFolds.add(foldKey(title)); else openFolds.delete(foldKey(title));
+      });
+      sectionEl.appendChild(d);
+      sectionEl._fold = d;
+      sectionEl._body = d.querySelector('.list-body');
     }
     c.appendChild(sectionEl);
     secState = { badge: badge, total: 0, done: 0 };
@@ -304,7 +336,7 @@ function renderPage() {
       flushPlain();
       const h = document.createElement('h3');
       h.innerHTML = renderText(b.text);
-      sectionEl.appendChild(h);
+      (sectionEl._body || sectionEl).appendChild(h);
       sectionEl._hasContent = true;
       sectionEl._lastEnd = b.end;
       pushChildPlain(b);
@@ -314,7 +346,7 @@ function renderPage() {
       if (b.kind !== 'task' && isMetaOnly(b)) { sectionEl._lastEnd = b.end; continue; }
       flushPlain();
       const wrap = blockEl(b);
-      sectionEl.appendChild(wrap);
+      (sectionEl._body || sectionEl).appendChild(wrap);
       if (b.kind === 'task') bumpTask(b);
       else sectionEl._hasContent = true;
       sectionEl._lastEnd = b.end;
@@ -326,6 +358,18 @@ function renderPage() {
     }
   }
   flushPlain();
+
+  // 清单分区的折叠块标题：条数 + 待办数；没有内容时整个折叠块不显示
+  c.querySelectorAll('section').forEach((sec) => {
+    const d = sec._fold;
+    if (!d) return;
+    const body = sec._body;
+    let items = body.querySelectorAll(':scope > .block').length;
+    body.querySelectorAll(':scope > [data-plain-lines]').forEach(w => { items += Number(w.dataset.plainLines); });
+    if (!items) { d.hidden = true; return; }
+    const open = body.querySelectorAll(':scope > .block:not(.is-done) .chip').length;
+    d.querySelector('summary').textContent = `🎁 清单（${items} 条${open ? `，${open} 项待办` : ''}）`;
+  });
 
   // 添加入口：除了开头无标题区、利息表、纯模板参考分区（健康等），其余都可以添加
   const ALWAYS_ADD = /^(自媒体|工作|Bonus)/;
@@ -557,6 +601,7 @@ function attachAddBar(sectionEl) {
     if (!r.ok) { toast(r.body.error || '添加失败', true); return; }
     noteSelfWrite(PAGE.name);
     toast('已添加');
+    if (sectionEl._fold) openFolds.add(foldKey(sectionEl._title)); // 折叠的清单分区：添加后展开，让人看到新条目
     loadPage(PAGE.name);
   };
   bar.querySelector('.add-ok').addEventListener('click', submit);
@@ -577,7 +622,7 @@ function toggleMetaPanel(kind) {
     if (existing.dataset.kind === kind) { existing.remove(); return; }
     existing.remove();
   }
-  const tasks = PAGE.blocks.filter(b => b.kind === 'task' && b.text);
+  const tasks = pageTasks();
   const list = kind === 'open'
     ? tasks.filter(b => b.status && b.status !== 'DONE' && b.status !== 'CANCELED')
     : tasks.filter(b => b.status === 'DONE' || b.status === 'CANCELED');
@@ -605,6 +650,10 @@ function toggleMetaPanel(kind) {
 function scrollToBlock(line) {
   const el = document.querySelector('.block[data-line="' + line + '"]');
   if (!el) return;
+  // 目标在折叠块里（如 Bonus 清单）时先展开，否则滚过去也看不见
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (p.tagName === 'DETAILS') p.open = true;
+  }
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   el.classList.remove('flash');
   void el.offsetWidth;
@@ -732,11 +781,11 @@ async function previewGen() {
   const d = r.body;
   const carried = d.carried, done = d.droppedDone;
   let html =
-    `<div class="pv-row ok">✓ 模板 + ${carried.length} 项未完成事项</div>
+    `<div class="pv-row ok">✓ 模板 + ${carried.length} 项（未完成事项 + Bonus 清单）</div>
      <div class="pv-row bad">✕ 跳过 ${done.length} 项已完成</div>`;
   if (carried.length) {
-    html += `<details class="pv-details"><summary>携带的条目（按分区）</summary><ul>${carried.map(x =>
-      `<li>${x.section ? `<span class="pv-sec">${escapeHtml(x.section.replace(/\[\[|\]\]/g, ''))}</span>` : ''}<span class="chip st-${x.status}">${x.status}</span> ${renderText(x.text)}</li>`).join('')}</ul></details>`;
+    html += `<details class="pv-details"><summary>带入的条目（按分区）</summary><ul>${carried.map(x =>
+      `<li>${x.section ? `<span class="pv-sec">${escapeHtml(x.section.replace(/\[\[|\]\]/g, ''))}</span>` : ''}<span class="chip st-${x.status || 'none'}">${x.status || '·'}</span> ${renderText(x.text)}</li>`).join('')}</ul></details>`;
   }
   if (done.length) {
     html += `<details class="pv-details"><summary>跳过的已完成条目</summary><ul>${done.map(x =>

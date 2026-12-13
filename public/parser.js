@@ -186,7 +186,7 @@
     return { ok: true };
   }
 
-  /* 从源月份收集未完成任务块（含子行；cleanOpen 清理未关闭 CLOCK） */
+  /* 从源月份收集未完成任务块（含子行；cleanOpen 清理未关闭 CLOCK）；清单分区连普通条目一起带 */
   function collectCarried(sourceText, cleanOpen) {
     const lines = sourceText.split('\n');
     const blocks = fillPseudoBlocks(lines, splitBlocks(lines));
@@ -195,7 +195,8 @@
     for (const b of blocks) {
       const info = blockInfo(lines, b, cur);
       if (info.kind === 'heading' && info.level <= 2) cur = { title: info.text, level: info.level };
-      if (info.kind !== 'task' || !info.text) continue;
+      if (info.kind === 'heading' || !info.text || info.empty) continue;
+      if (info.kind !== 'task' && !isListSection(cur.title)) continue;
       if (info.status === 'DONE' || info.status === 'CANCELED') {
         droppedDone.push({ text: info.text, section: info.section });
         continue;
@@ -223,6 +224,16 @@
     return { carried: carried, droppedDone: droppedDone };
   }
 
+  /* 纯数字目标（如 Mos 下的月度目标数字）：每月会改数字，按「同分区的纯数字任务」视作同一条 */
+  function isGoalNum(text) {
+    return /^\d+(?:\.\d+)?\s*(?:[kw万])?$/i.test(String(text || '').trim());
+  }
+
+  /* 清单分区：整块内容（普通条目 + 未完成任务）随月滚动，每个月份文件各留一份快照 */
+  function isListSection(title) {
+    return /^(Bonus)$/i.test(String(title || '').replace(/\[\[|\]\]/g, '').trim());
+  }
+
   /* 模板 + 携带 → 新月计划（模板里与携带重复的条目跳过模板份，保留携带的历史） */
   function buildFromTemplate(templateText, carried) {
     const lines = templateText.split('\n');
@@ -239,12 +250,26 @@
     spans.push({ title: cur.title, start: cur.start, end: lines.length - 1 });
 
     const carriedTexts = new Set(carried.map(function (c) { return normalizeTitle(c.text); }));
+    // 携带条目里有纯数字目标的分区：模板同分区的纯数字那份跳过（数字以上月改过的为准）
+    const numGoalSecs = new Set(carried.filter(function (c) { return isGoalNum(c.text); })
+      .map(function (c) { return normalizeTitle(c.section); }));
     const tplSkip = new Set();
+    // 清单分区：上月带回了该分区的条目时，模板里的内容整块让位（新月 = 上月清单的最新状态）
+    const listSecs = new Set(carried.filter(function (c) { return isListSection(c.section); })
+      .map(function (c) { return normalizeTitle(c.section); }));
+    const secOfLine = [];
+    spans.forEach(function (sp) {
+      for (let k = sp.start; k <= sp.end; k++) secOfLine[k] = sp.title;
+      if (listSecs.has(normalizeTitle(sp.title))) {
+        for (let k = sp.start + 1; k <= sp.end; k++) tplSkip.add(k);
+      }
+    });
     for (const b of blocks) {
       const info = blockInfo(lines, b, { title: '', level: 0 });
-      if (info.kind === 'task' && info.text && carriedTexts.has(normalizeTitle(info.text))) {
-        for (let k = b.start; k <= b.end; k++) tplSkip.add(k);
-      }
+      if (info.kind !== 'task' || !info.text) continue;
+      const dup = carriedTexts.has(normalizeTitle(info.text))
+        || (isGoalNum(info.text) && numGoalSecs.has(normalizeTitle(secOfLine[b.start])));
+      if (dup) for (let k = b.start; k <= b.end; k++) tplSkip.add(k);
     }
 
     const out = [];

@@ -442,6 +442,12 @@ section.pin h2::before { background: var(--red); }
 }
 .plain-details .plain-line { color: #55523f; line-height: 1.7; font-size: 13px; }
 
+/* 清单分区（Bonus）的折叠块：里面是可操作的条目行，行距比参考表紧一些 */
+.list-fold .list-body { padding: 6px 10px; }
+.list-fold .list-body .block .task,
+.list-fold .list-body .block .plainline { padding: 5px 8px; }
+.pv-details .chip.st-none { cursor: default; }
+
 /* ---------- 弹窗 ---------- */
 dialog {
   border: 1px solid var(--border); border-radius: 16px;
